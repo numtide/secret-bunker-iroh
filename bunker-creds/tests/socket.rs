@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use age::x25519::Identity;
 use anyhow::Result;
-use bunker_creds::lookup::UnitGroups;
+use bunker_creds::convention::{Peer, SecretPath};
+use bunker_creds::lookup::{Delivered, UnitGroups};
 use bunker_creds::server::{Server, Stats};
 use iroh::address_lookup::MemoryLookup;
 use iroh::endpoint::presets;
@@ -36,6 +37,7 @@ struct Fixture {
     replica: Arc<Replica>,
     socket: PathBuf,
     stats: Arc<Stats>,
+    delivered: Arc<Delivered>,
 }
 
 async fn ok(client: &Client, req: Request) {
@@ -150,13 +152,14 @@ async fn fixture_with(trust_uid: u32, restored: Vec<UnixStream>) -> Fixture {
     let socket = dir.path().join("creds.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     let stats = Arc::new(Stats::default());
+    let delivered = Arc::<Delivered>::default();
     let server = Server {
         mirror: replica.clone(),
         units: Some(FakeSystemd),
         host: "web1".into(),
         trust_uid,
         stats: stats.clone(),
-        delivered: Arc::default(),
+        delivered: delivered.clone(),
     };
     tokio::spawn(server.serve(listener, restored, pending()));
 
@@ -167,6 +170,7 @@ async fn fixture_with(trust_uid: u32, restored: Vec<UnixStream>) -> Fixture {
         replica,
         socket,
         stats,
+        delivered,
     }
 }
 
@@ -297,6 +301,30 @@ async fn forgets_a_request_when_the_unit_gives_up() {
     f.waiting(1).await;
     drop(stream);
     f.waiting(0).await;
+
+    f.router.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_unit_that_gave_up_before_the_write_got_nothing() {
+    let f = fixture(own_uid()).await;
+    let peer = Peer::new("foo.service", "pw").unwrap();
+    let secret = SecretPath {
+        group: "foo".into(),
+        name: "pw".into(),
+    };
+
+    // The secret arrives after the unit closed its request and before
+    // the server looks at the connection again.
+    let stream = request_credential(&f.socket, b"g1/unit/foo.service/pw");
+    f.waiting(1).await;
+    drop(stream);
+    put(&f.admin, "foo", "pw", b"app").await;
+    f.waiting(0).await;
+    assert!(!f.delivered.has(&peer, &secret, 1));
+
+    assert_eq!(f.load("g2/unit/foo.service/pw").await, b"app");
+    assert!(f.delivered.has(&peer, &secret, 1));
 
     f.router.shutdown().await.unwrap();
 }

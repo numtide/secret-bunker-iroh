@@ -32,7 +32,7 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 use zeroize::Zeroizing;
 
-use crate::convention::{self, Peer};
+use crate::convention::{self, Peer, SecretPath};
 use crate::lookup::{self, Delivered, UnitGroups};
 
 /// systemd fails a unit that gets a credential larger than this.
@@ -54,6 +54,15 @@ pub struct Stats {
     pub served: AtomicU64,
     /// Requests that are waiting for their secret right now.
     pub waiting: AtomicU64,
+}
+
+/// A secret that was read for a request, and what the request is
+/// recorded with once the unit has the value.
+struct Found {
+    value: Zeroizing<Vec<u8>>,
+    peer: Peer,
+    secret: SecretPath,
+    version: u64,
 }
 
 pub struct Server<U> {
@@ -106,12 +115,12 @@ impl<U: UnitGroups> Server<U> {
             return;
         };
         self.stats.waiting.fetch_add(1, Ordering::Relaxed);
-        let value = tokio::select! {
-            value = self.wait_for_secret(&peer, &stream) => Some(value),
+        let found = tokio::select! {
+            found = self.wait_for_secret(&peer, &stream) => Some(found),
             () = closed(&stream) => None,
         };
         self.stats.waiting.fetch_sub(1, Ordering::Relaxed);
-        let Some(value) = value else {
+        let Some(found) = found else {
             tracing::warn!(
                 unit = peer.unit(),
                 credential = peer.cred(),
@@ -120,8 +129,14 @@ impl<U: UnitGroups> Server<U> {
             return;
         };
         self.stats.served.fetch_add(1, Ordering::Relaxed);
-        if let Err(err) = stream.write_all(&value).await {
-            tracing::warn!(%err, "writing credential");
+        match stream.write_all(&found.value).await {
+            // Not before the write: a unit that gave up while its request
+            // was still in the queue of the socket gets nothing, and must
+            // stay outdated so that it is started again.
+            Ok(()) => self
+                .delivered
+                .record(found.peer, found.secret, found.version),
+            Err(err) => tracing::warn!(%err, "writing credential"),
         }
         if let Err(err) = stream.shutdown().await {
             tracing::debug!(%err, "closing the credential connection");
@@ -148,7 +163,7 @@ impl<U: UnitGroups> Server<U> {
     }
 
     /// Reads the secret for a request, if the mirror has it.
-    fn read(&self, peer: &Peer) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    fn read(&self, peer: &Peer) -> Result<Option<Found>> {
         let candidates = convention::candidates(&self.host, peer);
         // The version is read before the value. If the secret changes in
         // between, the unit is restarted once more than necessary, which
@@ -175,8 +190,12 @@ impl<U: UnitGroups> Server<U> {
                 "credential exceeds systemd's limit of 1 MiB, the unit will fail"
             );
         }
-        self.delivered.record(peer.clone(), candidate, version);
-        Ok(Some(value))
+        Ok(Some(Found {
+            value,
+            peer: peer.clone(),
+            secret: candidate,
+            version,
+        }))
     }
 
     /// Returns the request with the group that its unit reads.
@@ -188,7 +207,7 @@ impl<U: UnitGroups> Server<U> {
         Ok(peer.clone().in_group(group))
     }
 
-    async fn wait_for_secret(&self, peer: &Peer, stream: &UnixStream) -> Zeroizing<Vec<u8>> {
+    async fn wait_for_secret(&self, peer: &Peer, stream: &UnixStream) -> Found {
         // Subscribed before the first look into the mirror, so that no
         // change is missed in between.
         let mut events = self.mirror.subscribe();
@@ -207,7 +226,7 @@ impl<U: UnitGroups> Server<U> {
                 },
             };
             let (reason, read_failed) = match read {
-                Ok(Some(value)) => return value,
+                Ok(Some(found)) => return found,
                 Ok(None) => ("no such secret in the mirror".to_owned(), false),
                 Err(err) => (format!("{err:#}"), true),
             };
