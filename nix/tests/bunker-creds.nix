@@ -48,7 +48,7 @@ let
             hosts.web1.consumers.runtime."pw@demo" = config.hosts.web1.consumers.demo.pw;
             hosts.web1.units.demo-twin.group = "demo";
             hosts.web1.consumers.demo-twin.pw = config.hosts.web1.consumers.demo.pw;
-            hosts.web1.consumers.bunker-file-envfile.value = mkKind {
+            hosts.web1.files.envfile = mkKind {
               inputs.token = kinds.password { };
               script = ''
                 printf 'TOKEN=%s\n' "$(cat "$in/token")" > "$out/value"

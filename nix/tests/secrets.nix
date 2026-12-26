@@ -62,6 +62,99 @@ let
       )
     ];
   };
+  withFiles =
+    module:
+    bunker.lib.evalSecrets {
+      modules = [
+        ./secrets-example.nix
+        module
+      ];
+    };
+  files = withFiles (
+    { config, kinds, ... }:
+    {
+      hosts.web1 = {
+        provisionKey = true;
+        files.own = kinds.password { scope = "host"; };
+        files.common = kinds.password { };
+        files.token = config.groups.tokens.secrets.token;
+        files.cert = {
+          secret = config.shared.internal-ca;
+          output = "cert";
+        };
+        files.login = {
+          secret = kinds.passwordHash {
+            scope = "host";
+            password = config.groups.admin.secrets.password;
+          };
+          install = "/var/lib/login";
+        };
+        install."/etc/ca.crt" = {
+          secret = config.shared.internal-ca;
+          output = "cert";
+          mode = "0444";
+        };
+        install."/var/lib/keys" = {
+          secret = config.hosts.web1.consumers.vpn.key;
+          unpack = true;
+        };
+      };
+    }
+  );
+  # The same as `files`, but written with the names that it stands for.
+  byHand = withFiles (
+    { config, kinds, ... }:
+    {
+      hosts.web1 = {
+        provisionKey = true;
+        consumers = {
+          bunker-file-own.value = kinds.password { scope = "host"; };
+          bunker-file-common.value = kinds.password { };
+          bunker-file-token."token@tokens" = config.groups.tokens.secrets.token;
+          bunker-file-cert."internal-ca.cert@shared" = config.shared.internal-ca;
+          bunker-file-login.value = kinds.passwordHash {
+            scope = "host";
+            password = config.groups.admin.secrets.password;
+          };
+        };
+      };
+    }
+  );
+  # The module of a host, with the policy of `files`.
+  nixos =
+    module:
+    (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+      system = null;
+      modules = [
+        bunker.nixosModules.bunker-creds
+        {
+          nixpkgs.pkgs = pkgs;
+          networking.hostName = "web1";
+          services.bunker-creds = {
+            enable = true;
+            secrets = files.policy;
+          };
+        }
+        module
+      ];
+    }).config.services.bunker-creds.files;
+  darwin =
+    hostName:
+    (lib.evalModules {
+      specialArgs = { inherit pkgs; };
+      modules = [
+        bunker.darwinModules.bunker-creds
+        {
+          options.launchd = lib.mkOption { type = lib.types.raw; };
+          options.networking.hostName = lib.mkOption { default = hostName; };
+          options.warnings = lib.mkOption { default = [ ]; };
+          config.services.bunker-creds = {
+            enable = true;
+            secrets = files.policy;
+          };
+        }
+      ];
+    }).config;
   withSecret =
     kind:
     bunker.lib.evalSecrets {
@@ -160,6 +253,115 @@ assert check "a secret whose tools do not exist on this platform does not break 
   in
   lib.hasInfix "cannot be generated on ${pkgs.stdenv.hostPlatform.system}" script
   && !lib.hasInfix "hello >" script
+);
+assert check "a file is the consumer that writes it" (
+  files.outline == byHand.outline && files.needs == byHand.needs
+);
+assert check "a file cannot take an output that the secret does not have" (
+  fails
+    (withFiles (
+      { config, ... }:
+      {
+        hosts.web1.files.ca = {
+          secret = config.shared.internal-ca;
+          output = "crt";
+        };
+      }
+    )).policy
+);
+assert check "or that is not stored under a name of its own" (
+  fails
+    (withFiles (
+      { kinds, ... }:
+      {
+        hosts.web1.files.ca = {
+          secret = kinds.sshKey { };
+          output = "public-key";
+        };
+      }
+    )).policy
+);
+assert check "the files that an installer places" (
+  files.installFiles.web1 == {
+    "/etc/ca.crt" = {
+      group = "shared";
+      name = "internal-ca.cert";
+      mode = "0444";
+      unpack = false;
+    };
+    "/var/lib/bunker-creds/identity.key" = {
+      group = "hostkeys";
+      name = "web1";
+      mode = "0400";
+      unpack = false;
+    };
+    "/var/lib/keys" = {
+      group = "host-web1";
+      name = "vpn.service/key";
+      mode = "0400";
+      unpack = true;
+    };
+    "/var/lib/login" = {
+      group = "host-web1";
+      name = "bunker-file-login.service/value";
+      mode = "0400";
+      unpack = false;
+    };
+  }
+  && files.installFiles.web2 == { }
+);
+assert check "a secret that is stored nowhere cannot be installed" (
+  fails
+    (withFiles (
+      { kinds, ... }:
+      {
+        hosts.web1.install."/etc/pw".secret = kinds.password { };
+      }
+    )).installFiles
+);
+assert check "a host takes the credentials and paths of its files from the policy" (
+  let
+    of = lib.mapAttrs (_: file: { inherit (file) credentials path; }) (nixos { });
+  in
+  of == {
+    own = {
+      credentials = [ "value" ];
+      path = "/run/bunker-files/own";
+    };
+    common = of.own // {
+      path = "/run/bunker-files/common";
+    };
+    token = {
+      credentials = [ "token@tokens" ];
+      path = "/run/bunker-files/token";
+    };
+    cert = {
+      credentials = [ "internal-ca.cert@shared" ];
+      path = "/run/bunker-files/cert";
+    };
+    login = {
+      credentials = [ "value" ];
+      path = "/var/lib/login";
+    };
+  }
+);
+assert check "a host can name other credentials" (
+  (nixos { services.bunker-creds.files.token.credentials = [ "other@tokens" ]; }).token.credentials
+  == [ "other@tokens" ]
+);
+assert check "but not another path than the one that is installed" (
+  fails (nixos { services.bunker-creds.files.login.path = "/run/login"; }).login.path
+);
+assert check "a Mac takes them from the policy as well" (
+  let
+    inherit ((darwin "web1").services.bunker-creds) files;
+  in
+  files.token.credential == "token@tokens"
+  && files.own.credential == "value"
+  && files.login.path == "/var/lib/login"
+);
+assert check "a Mac that the policy does not know is told so" (
+  (darwin "web1").warnings == [ ] && lib.length (darwin "other").warnings == 1
 );
 assert check "conflicting declarations are rejected" (fails (map (i: i.name) conflict.secrets));
 assert check "undeclared identities are rejected" (fails undeclared.policy);
