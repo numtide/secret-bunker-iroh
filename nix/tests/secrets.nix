@@ -120,6 +120,41 @@ let
       };
     }
   );
+  # The module of a host, with the policy of `files`.
+  nixos =
+    module:
+    (import (pkgs.path + "/nixos/lib/eval-config.nix") {
+      system = null;
+      modules = [
+        bunker.nixosModules.bunker-creds
+        {
+          nixpkgs.pkgs = pkgs;
+          networking.hostName = "web1";
+          services.bunker-creds = {
+            enable = true;
+            secrets = files.policy;
+          };
+        }
+        module
+      ];
+    }).config.services.bunker-creds.files;
+  darwin =
+    hostName:
+    (lib.evalModules {
+      specialArgs = { inherit pkgs; };
+      modules = [
+        bunker.darwinModules.bunker-creds
+        {
+          options.launchd = lib.mkOption { type = lib.types.raw; };
+          options.networking.hostName = lib.mkOption { default = hostName; };
+          options.warnings = lib.mkOption { default = [ ]; };
+          config.services.bunker-creds = {
+            enable = true;
+            secrets = files.policy;
+          };
+        }
+      ];
+    }).config;
   withSecret =
     kind:
     bunker.lib.evalSecrets {
@@ -283,6 +318,50 @@ assert check "a secret that is stored nowhere cannot be installed" (
         hosts.web1.install."/etc/pw".secret = kinds.password { };
       }
     )).installFiles
+);
+assert check "a host takes the credentials and paths of its files from the policy" (
+  let
+    of = lib.mapAttrs (_: file: { inherit (file) credentials path; }) (nixos { });
+  in
+  of == {
+    own = {
+      credentials = [ "value" ];
+      path = "/run/bunker-files/own";
+    };
+    common = of.own // {
+      path = "/run/bunker-files/common";
+    };
+    token = {
+      credentials = [ "token@tokens" ];
+      path = "/run/bunker-files/token";
+    };
+    cert = {
+      credentials = [ "internal-ca.cert@shared" ];
+      path = "/run/bunker-files/cert";
+    };
+    login = {
+      credentials = [ "value" ];
+      path = "/var/lib/login";
+    };
+  }
+);
+assert check "a host can name other credentials" (
+  (nixos { services.bunker-creds.files.token.credentials = [ "other@tokens" ]; }).token.credentials
+  == [ "other@tokens" ]
+);
+assert check "but not another path than the one that is installed" (
+  fails (nixos { services.bunker-creds.files.login.path = "/run/login"; }).login.path
+);
+assert check "a Mac takes them from the policy as well" (
+  let
+    inherit ((darwin "web1").services.bunker-creds) files;
+  in
+  files.token.credential == "token@tokens"
+  && files.own.credential == "value"
+  && files.login.path == "/var/lib/login"
+);
+assert check "a Mac that the policy does not know is told so" (
+  (darwin "web1").warnings == [ ] && lib.length (darwin "other").warnings == 1
 );
 assert check "conflicting declarations are rejected" (fails (map (i: i.name) conflict.secrets));
 assert check "undeclared identities are rejected" (fails undeclared.policy);

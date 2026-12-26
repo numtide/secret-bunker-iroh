@@ -209,16 +209,26 @@ let
         hosts = lib.mapAttrs (_: h: {
           consumers = lib.mapAttrs (_: lib.attrNames) h.consumers;
           inherit (h) units;
-          # Only for the modules of the host, see `applied`.
-          paths = lib.concatMapAttrs (
-            name: file: lib.optionalAttrs (file.install != null) { ${name} = file.install; }
-          ) h.files;
+          # Only for the modules of the host, see `applied`. A file can also
+          # be declared as the consumer that writes it.
+          files = lib.concatMapAttrs (
+            unit: creds:
+            let
+              name = lib.removePrefix "bunker-file-" unit;
+            in
+            lib.optionalAttrs (name != unit) {
+              ${name} = {
+                credentials = lib.attrNames creds;
+                path = h.files.${name}.install or null;
+              };
+            }
+          ) h.consumers;
         }) cfg.hosts;
         inherit groups;
       };
       # `apply` refuses fields that it does not know.
       applied = result.policy // {
-        hosts = lib.mapAttrs (_: h: removeAttrs h [ "paths" ]) result.policy.hosts;
+        hosts = lib.mapAttrs (_: h: removeAttrs h [ "files" ]) result.policy.hosts;
       };
       result = {
         config = cfg;

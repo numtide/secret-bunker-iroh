@@ -193,8 +193,8 @@ in
       default = null;
       description = ''
         The `policy` of a secrets file evaluated with `lib.evalSecrets`.
-        It sets `bunker` and `addr`, and takes `consumers` from the
-        entry of this host under `hosts`.
+        It sets `bunker` and `addr`, and takes `consumers` and `files`
+        from the entry of this host under `hosts`.
       '';
     };
   };
@@ -211,6 +211,11 @@ in
           addr = lib.mkDefault cfg.secrets.bunker.addr;
           consumers = lib.mapAttrs (_: creds: lib.mkDefault creds) (host.consumers or { });
           units = lib.mapAttrs (_: unit: lib.mkDefault unit) (host.units or { });
+          files = lib.mapAttrs (_: file: {
+            credentials = lib.mkDefault file.credentials;
+            # Not a default: an installer places the file there.
+            path = lib.mkIf (file.path != null) file.path;
+          }) (host.files or { });
         };
       })
       {

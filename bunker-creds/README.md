@@ -249,7 +249,7 @@ BUNKER_ADDR=192.0.2.1:4433,[2001:db8::1]:4433
 ```
 
 If you use a [secrets file](../docs/secrets.md#nix), set `services.bunker-creds.secrets` to its policy. The module then
-takes the bunker, its addresses and the consumers of this host from there.
+takes the bunker, its addresses, and the consumers and files of this host from there.
 [In a flake](../docs/secrets.md#in-a-flake) shows a complete example.
 
 ### Secrets as files
@@ -268,7 +268,7 @@ and a service such as sshd has to start even when the bunker is unreachable. For
 ```
 
 The service `bunker-file-myapp-env` loads the credential `value` and writes it to `/run/bunker-files/myapp-env`.
-Its secret is therefore `value` in the group `bunker-file-myapp-env`. `myapp` starts after the file is written and is restarted when it changes.
+Its secret is therefore `value` in the group `bunker-file-myapp-env`, and a secrets file declares it as `hosts.<host>.files.myapp-env`. With such a policy in `services.bunker-creds.secrets`, the file exists without an entry here. `myapp` starts after the file is written and is restarted when it changes.
 With `credentials = [ "env@myapp" ]` the file is made of the secret `env` in the group `myapp` instead.
 
 The service fails when its secrets do not arrive within 90 seconds, so that a missing secret does not hold up the boot.
@@ -276,9 +276,9 @@ It is started again when they arrive.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `path` | `/run/bunker-files/<name>` | Where the file is written. |
+| `path` | `/run/bunker-files/<name>`, or where the secrets file installs it | Where the file is written. |
 | `owner`, `group`, `mode` | `root`, `root`, `0400` | Ownership and permissions. |
-| `credentials` | `[ "value" ]` | The credentials that the file is made of. |
+| `credentials` | those of the secrets file, otherwise `[ "value" ]` | The credentials that the file is made of. |
 | `content` | all credentials, one after the other | Shell code that prints the content. |
 | `restartUnits` | `[ ]` | Services that read the file. |
 
@@ -314,7 +314,7 @@ launchd cannot hand a credential to a service, so on a Mac every secret is a fil
 }
 ```
 
-A file is looked up like the file of the same name on [NixOS](#secrets-as-files). A secrets file declares it as `hosts.<host>.consumers.bunker-file-myapp-env.value`, whichever system the host runs. `credential = "env@myapp"` reads the secret `env` in the group `myapp` instead.
+A file is looked up like the file of the same name on [NixOS](#secrets-as-files). A secrets file declares it as `hosts.<host>.files.myapp-env`, whichever system the host runs. With such a policy in `services.bunker-creds.secrets` the credential is known. Without one, `credential = "env@myapp"` reads the secret `env` in the group `myapp`.
 
 | Linux | macOS |
 |---|---|

@@ -9,6 +9,7 @@
 }:
 let
   cfg = config.services.bunker-creds;
+  host = cfg.secrets.hosts.${config.networking.hostName} or { };
   stateDir = "/var/lib/bunker-creds";
   restart =
     daemon: "launchctl kickstart -k system/${config.launchd.daemons.${daemon}.serviceConfig.Label}";
@@ -134,15 +135,33 @@ in
       default = null;
       description = ''
         The `policy` of a secrets file evaluated with `lib.evalSecrets`.
-        It sets `bunker` and `addr`.
+        It sets `bunker` and `addr`, and takes `files` from the entry of
+        this host under `hosts`.
       '';
     };
   };
 
   config = lib.mkIf cfg.enable {
+    warnings =
+      lib.optional (cfg.secrets != null && !cfg.secrets.hosts ? ${config.networking.hostName})
+        ''
+          services.bunker-creds.secrets has no host named "${config.networking.hostName}",
+          so no file is written from it.
+        '';
+
     services.bunker-creds = lib.mkIf (cfg.secrets != null) {
       bunker = lib.mkDefault cfg.secrets.bunker.id;
       addr = lib.mkDefault cfg.secrets.bunker.addr;
+      files = lib.mapAttrs (name: file: {
+        credential = lib.mkDefault (
+          if lib.length file.credentials == 1 then
+            lib.head file.credentials
+          else
+            throw "services.bunker-creds.files.${name}: a file has one credential on a Mac, not ${toString file.credentials}"
+        );
+        # Not a default: an installer places the file there.
+        path = lib.mkIf (file.path != null) file.path;
+      }) (host.files or { });
     };
 
     launchd.daemons.bunker-creds = {
