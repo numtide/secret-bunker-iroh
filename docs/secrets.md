@@ -315,7 +315,7 @@ host. The built-in kinds are shared, which is `scope = "app"`. Pass
 |---|---|
 | consumer, kind with app scope | `<app>/<credential>` |
 | consumer, kind with host scope | `host-<host>/<app>.service/<credential>` |
-| `hosts.<host>.files.<name>` | as the consumer `bunker-file-<name>` with the credential `value` |
+| `hosts.<host>.files.<name>`, new secret | like the credential `value` of a consumer `bunker-file-<name>` |
 | `shared.<name>` | `shared/<name>` |
 | `groups.<group>.secrets.<name>` | `<group>/<name>` |
 | instance that is only used as an input | `<group>/<name>.<input>`, next to the instance that uses it |
@@ -362,47 +362,78 @@ hosts.web1.consumers.myapp."smtp-password@mail" = config.groups.mail.secrets.smt
 
 ### Files
 
-A program that cannot read a credential gets its secret as a file:
+Some programs can only read a secret from a file. Declare it under `files`,
+and bunker-creds writes it to `/run/bunker-files/<name>` on the host:
 
 ```nix
 hosts.web1.files = {
+  # a new secret
   myapp-env = kinds.envFile { DB_PASSWORD = config.groups.myapp.secrets.db-password; };
+
+  # a secret that is declared elsewhere
   smtp-password = config.groups.mail.secrets.smtp-password;
-  ca-crt = { secret = config.groups.pki.secrets.ca; output = "cert"; };
+
+  # an output other than the first one
+  ca-crt = {
+    secret = config.groups.pki.secrets.ca;
+    output = "cert";
+  };
 };
 ```
 
-On the host this is `services.bunker-creds.files.<name>`, which exists as
-soon as you declare it here. There you only set what the host decides,
-such as the owner or the services to restart.
+The configuration of the host only adds what is specific to it, such as the
+owner of the file or the services to restart:
 
-`files.<name>` is short for the consumer `bunker-file-<name>`, the unit
-that writes the file. A new secret becomes its credential `value`. One
-that is declared elsewhere is loaded from there, so you do not have to
-spell out its name.
+```nix
+services.bunker-creds.files.myapp-env = {
+  owner = "myapp";
+  restartUnits = [ "myapp" ];
+};
+```
+
+On NixOS a systemd unit called `bunker-file-<name>` writes the file. You see
+that name in the journal and, for a new secret, as its group in the output of
+`apply`.
 
 ### Files that an installer places
 
-Some secrets are needed before the host can ask the bunker, for example
-the password hash of a user or the host key of sshd. Say where they belong:
+Some files have to exist before the host can reach the bunker, for example
+its ssh host key, or a password hash that is read at boot. Whatever installs
+the host has to put them on the disk. There are two ways to declare them:
+
+| Option | After the installation |
+|---|---|
+| `files.<name>.install = "<path>"` | bunker-creds keeps the file up to date |
+| `install."<path>"` | bunker-creds never touches the file |
 
 ```nix
 hosts.web1 = {
-  # bunker-creds keeps this one up to date.
   files.root-hash = {
     secret = kinds.passwordHash { password = config.groups.admin.secrets.password; };
     install = "/var/lib/bunker-files/root-hash";
   };
-  # This one is only placed by the installer.
+
   install."/etc/ssh/ssh_host_ed25519_key".secret = config.groups.web1-ssh.secrets.host-key;
 };
 ```
 
-`secrets.installFiles.web1` then lists for each path the `group` and the
-`name` of the secret, the `mode` of the file, and with `unpack` whether it
-is a tar archive to unpack there. The key of a host with `provisionKey`
-is in the list as well. Nothing here copies the files. That is up to the
-program that installs the host.
+`install."<path>"` also takes an `output`, a `mode` (default `0400`), and
+`unpack = true` for a tar archive that is unpacked at the path.
+
+This only declares the files. The installer reads the list from
+`installFiles`, which `evalSecrets` returns:
+
+```nix
+secrets.installFiles.web1."/etc/ssh/ssh_host_ed25519_key" = {
+  group = "web1-ssh";
+  name = "host-key";
+  mode = "0400";
+  unpack = false;
+};
+```
+
+With `provisionKey`, the list also has the key that the host uses to log in
+to the bunker.
 
 ### Kinds
 
