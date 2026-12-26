@@ -231,13 +231,10 @@ in
   # A secret that is put into the bunker by other means. The host gets
   # access, but nothing is generated.
   external =
-    {
-      scope ? "app",
-    }:
+    { }:
     {
       _type = "bunker-instance";
       external = true;
-      inherit scope;
       outputs = [ "value" ];
       inputs = { };
     };

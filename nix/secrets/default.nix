@@ -66,7 +66,7 @@ let
       # The group and name of the entity a published output is named after.
       publishName =
         i:
-        if lib.hasPrefix "host-" i._placed.group && i.scope == "host" then
+        if lib.hasPrefix "host-" i._placed.group then
           lib.removePrefix "host-" i._placed.group
         else if i._placed.group == "shared" then
           i._placed.name

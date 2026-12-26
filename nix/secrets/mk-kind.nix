@@ -1,13 +1,10 @@
 # Describes how one secret is generated. Kinds are functions that return
 # the result of mkKind, for example `{ length ? 32 }: mkKind { ... }`.
 {
-  # "app": one value per app, shared by all hosts that run it.
-  # "host": one value per host.
-  scope ? "app",
   # Files the script writes to $out. The first one is the credential.
   outputs ? [ "value" ],
   # Outputs to copy into another group, as `<output> = "<group>"`. The copy
-  # is named after the host (or the app, for app scope).
+  # is named after the host (or the group, for a secret of a group).
   publish ? { },
   # Other instances the script reads, as `<name> = <instance>`. The script
   # finds the first output in $in/<name> and the others in
@@ -30,7 +27,6 @@
   _type = "bunker-instance";
   external = false;
   inherit
-    scope
     outputs
     publish
     inputs

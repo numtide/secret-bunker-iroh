@@ -40,17 +40,15 @@ let
       then
         value
       else if lib.hasInfix "/" value._placed.name then
-        throw "bunker secrets: ${option}.${cred} is the credential of one unit on one host (${value._placed.group}/${value._placed.name}), and no other unit can load it"
+        throw "bunker secrets: ${option}.${cred} is the credential of one unit on one host (${value._placed.group}/${value._placed.name}), and no other unit can load it. Declare it in a group to share it"
       else if cred != loaded && !lib.elem cred outputs then
         throw "bunker secrets: ${option}.${cred} is already stored as ${value._placed.group}/${value._placed.name}. Name the credential ${option}.\"${loaded}\" to load it from there"
       else
         value
     else if lib.hasInfix "@" cred then
       throw "bunker secrets: ${option}.\"${cred}\" names a group, so it has to be assigned an instance that is stored there"
-    else if value.scope == "host" then
-      place value "host-${host}" "${app}.service/${cred}"
     else
-      place value group cred;
+      place value "host-${host}" "${app}.service/${cred}";
 
   # The first output is stored under the name of the secret, every other
   # one as `<name>.<output>`.
@@ -176,7 +174,9 @@ in
               example = lib.literalExpression "{ myapp.db-password = kinds.password { }; }";
               description = ''
                 Credentials per app, as `<app>.<credential> = <instance>`.
-                The unit `<app>.service` on this host can load them.
+                The unit `<app>.service` on this host can load them. A new
+                secret belongs to this unit alone. To share one, declare it
+                in a group and assign it here.
               '';
               type = types.attrsOf (types.attrsOf instance);
               apply = lib.mapAttrs (app: lib.mapAttrs (consume name app));
@@ -308,8 +308,10 @@ in
               default = { };
               example = lib.literalExpression "{ env = kinds.password { }; }";
               description = ''
-                Instances stored as `<group>/<name>`. A unit loads one as
-                the credential `<name>@<group>`.
+                Instances stored as `<group>/<name>`, which several units
+                and hosts can share. A unit loads one as the credential
+                `<name>@<group>`, or as `<name>` if the group has the name
+                of the unit.
               '';
               apply = lib.mapAttrs (secret: value: place value name secret);
             };

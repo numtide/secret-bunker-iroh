@@ -40,14 +40,15 @@ let
             };
             # web1 creates its key on first boot, so its id is not known yet.
             identities.web1 = { };
-            hosts.web1.consumers.demo.pw = kinds.password { };
+            groups.demo.secrets.pw = kinds.password { };
+            hosts.web1.consumers.demo.pw = config.groups.demo.secrets.pw;
             hosts.web1.consumers.reloader.pw = kinds.password { };
-            hosts.web1.consumers.reloader."pw@demo" = config.hosts.web1.consumers.demo.pw;
+            hosts.web1.consumers.reloader."pw@demo" = config.groups.demo.secrets.pw;
             hosts.web1.consumers.strict.pw = kinds.password { };
             # The host does not define this unit. A program installs it at run time.
-            hosts.web1.consumers.runtime."pw@demo" = config.hosts.web1.consumers.demo.pw;
+            hosts.web1.consumers.runtime."pw@demo" = config.groups.demo.secrets.pw;
             hosts.web1.units.demo-twin.group = "demo";
-            hosts.web1.consumers.demo-twin.pw = config.hosts.web1.consumers.demo.pw;
+            hosts.web1.consumers.demo-twin.pw = config.groups.demo.secrets.pw;
             hosts.web1.files.envfile = mkKind {
               inputs.token = kinds.password { };
               script = ''
@@ -64,7 +65,7 @@ let
             identities.web3 = { };
             hosts.web3 = {
               provisionKey = true;
-              consumers.demo.pw = kinds.password { };
+              consumers.demo.pw = config.groups.demo.secrets.pw;
             };
           }
         )
@@ -295,7 +296,7 @@ in
         web2.start()
         web2.wait_for_unit("worker@a.service")
         token = web2.succeed("cat /run/worker-a/token")
-        assert token == bunker.succeed("bunker get --group worker --name token -q")
+        assert token == bunker.succeed("bunker get --group host-web2 --name worker@a.service/token -q")
 
     with subtest("a host is installed with its key from the bunker"):
         # The first apply made the key and registered its id.
@@ -335,13 +336,13 @@ in
         web1.wait_until_succeeds("test -s /run/envreader/token", timeout=60)
         assert web1.succeed("stat -c '%U %a' /run/bunker-files/envfile").strip() == "nobody 400"
         before = web1.succeed(token).strip()
-        assert f"TOKEN={before}\n" == bunker.succeed("bunker get --group bunker-file-envfile --name value -q")
+        assert f"TOKEN={before}\n" == bunker.succeed("bunker get --group host-web1 --name bunker-file-envfile.service/value -q")
         source = bunker.succeed(
-            "jq -r '.secrets[] | select(.group == \"bunker-file-envfile\") | .inputs.token // empty' /tmp/secrets.json"
+            "jq -r '.secrets[] | select(.group == \"host-web1\" and .name == \"bunker-file-envfile.service/value\") | .inputs.token // empty' /tmp/secrets.json"
         ).strip()
         print(bunker.succeed(f"{apply} --regenerate {source}"))
         web1.wait_until_succeeds(f"test -s /run/envreader/token && ! grep -qx '{before}' /run/envreader/token", timeout=120)
-        assert f"TOKEN={web1.succeed(token).strip()}\n" == bunker.succeed("bunker get --group bunker-file-envfile --name value -q")
+        assert f"TOKEN={web1.succeed(token).strip()}\n" == bunker.succeed("bunker get --group host-web1 --name bunker-file-envfile.service/value -q")
 
     with subtest("a switch is refused when a committed file differs from its secret"):
         # A switch runs the checks without the tools of a login shell.
@@ -360,9 +361,9 @@ in
         current = "cat /run/credentials/reloader.service/pw"
         pid = "systemctl show -p MainPID reloader.service"
         before = (web1.succeed(current), web1.succeed(pid))
-        bunker.succeed(f"{apply} --regenerate reloader/pw")
+        bunker.succeed(f"{apply} --regenerate host-web1/reloader.service/pw")
         web1.wait_until_succeeds(f"! grep -qx '{before[0]}' /run/credentials/reloader.service/pw", timeout=120)
-        assert web1.succeed(current) == bunker.succeed("bunker get --group reloader --name pw -q")
+        assert web1.succeed(current) == bunker.succeed("bunker get --group host-web1 --name reloader.service/pw -q")
         assert web1.succeed(pid) == before[1]
 
     with subtest("the host group overrides the app group"):

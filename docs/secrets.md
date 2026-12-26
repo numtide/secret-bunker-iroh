@@ -288,7 +288,7 @@ the JSON file from that description.
   hosts.web1.consumers = {
     myapp.db-password           = kinds.password { length = 32; rotate = "90d"; };
     myapp.session-key           = kinds.random { bytes = 64; format = "base64"; };
-    backup.age                  = kinds.ageKey { scope = "host"; publish.public-key = "backup-keys"; };
+    backup.age                  = kinds.ageKey { publish.public-key = "backup-keys"; };
     nginx.tls                   = kinds.tlsCert { ca = config.shared.internal-ca; names = [ "web1.internal" ]; };
     postfix.smtp-pass           = kinds.prompt { description = "SMTP relay password"; };
     legacy.token                = kinds.external { };
@@ -307,42 +307,38 @@ tells `apply` how to create the value.
 
 ### Where values are stored
 
-The kind decides whether a value is shared between hosts or belongs to one
-host. The built-in kinds are shared, which is `scope = "app"`. Pass
-`scope = "host"` to a kind when every host needs its own value.
+A secret that you declare for a unit belongs to that unit on that host. If you
+declare the same one on another host, that host gets a different value. To share
+a secret, declare it in a group.
 
 | Declared as | Stored at |
 |---|---|
-| consumer, kind with app scope | `<app>/<credential>` |
-| consumer, kind with host scope | `host-<host>/<app>.service/<credential>` |
+| `hosts.<host>.consumers.<app>.<credential>` | `host-<host>/<app>.service/<credential>` |
 | `hosts.<host>.files.<name>`, new secret | like the credential `value` of a consumer `bunker-file-<name>` |
 | `shared.<name>` | `shared/<name>` |
 | `groups.<group>.secrets.<name>` | `<group>/<name>` |
 | instance that is only used as an input | `<group>/<name>.<input>`, next to the instance that uses it |
 
-You can declare the same shared credential on several hosts. The
-declarations have to be identical, and all of these hosts get the same
-value.
+### Sharing a secret
 
-`shared` is for values that no unit loads directly, such as a certificate
-authority that only signs other certificates.
-
-When a second unit needs the same value, assign the instance that is
-already declared, and name the credential `<secret>@<group>` after the
-place where it is stored:
+Declare the secret in a group, and assign it to every unit that needs it:
 
 ```nix
-hosts.web1.consumers.sidecar."db-password@myapp" = config.hosts.web1.consumers.myapp.db-password;
+groups.myapp.secrets.db-password = kinds.password { };
+
+hosts.web1.consumers.myapp.db-password = config.groups.myapp.secrets.db-password;
+hosts.web2.consumers.myapp.db-password = config.groups.myapp.secrets.db-password;
+hosts.web2.consumers.sidecar."db-password@myapp" = config.groups.myapp.secrets.db-password;
 ```
 
-`sidecar.service` then loads the same secret as `myapp.service`, and
-finds it in `$CREDENTIALS_DIRECTORY/db-password@myapp`. Another output of
-the instance is loaded as `"<secret>.<output>@<group>"`. A credential
-with host scope belongs to one unit and cannot be loaded by another.
+A unit with the same name as the group finds the secret under its plain name,
+here `$CREDENTIALS_DIRECTORY/db-password`. Any other unit has to name the group
+as well, and finds it in `$CREDENTIALS_DIRECTORY/db-password@myapp`. Another
+output of the instance is loaded as `"<secret>.<output>@<group>"`.
 
-When the second unit has to load the secrets under the same names, which
-is the case for two units of one NixOS module, let it read the group of
-the first one:
+When another unit has to load the secrets under their plain names, which
+is the case for two units of one NixOS module, let it read that
+group:
 
 ```nix
 hosts.web1.units.myapp-setup.group = "myapp";
@@ -351,14 +347,12 @@ hosts.web1.units.myapp-setup.group = "myapp";
 `myapp-setup.service` then finds `db-password` in the group `myapp`
 without `@` in the name.
 
-A host that loads one secret of a group can read the whole group. Do not
-load from `shared` for that reason. Declare the secret in a group of its
-own instead:
+A host that loads one secret of a group can read the whole group, so keep
+unrelated secrets in separate groups.
 
-```nix
-groups.mail.secrets.smtp-password = kinds.password { };
-hosts.web1.consumers.myapp."smtp-password@mail" = config.groups.mail.secrets.smtp-password;
-```
+`shared` is for values that no unit loads directly, such as a certificate
+authority that only signs other certificates. Do not load from it, because the
+host could then read everything in it.
 
 ### Files
 
@@ -460,10 +454,9 @@ defaults are 32 bytes, 32 characters and 6 words.
 
 Use `external` for a secret that gets into the bunker in some other way. The
 host is granted access, `apply` does not generate the secret, and
-`--prune` does not delete it. `kinds.external { scope = "host"; }`
-declares one that belongs to a single host.
+`--prune` does not delete it.
 
-Every kind accepts `rotate`, `scope` and the other arguments of `mkKind`
+Every kind accepts `rotate` and the other arguments of `mkKind`
 in addition to its own. You define a kind of your own as a function that
 returns `mkKind { … }`:
 
