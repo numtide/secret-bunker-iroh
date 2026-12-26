@@ -315,6 +315,7 @@ host. The built-in kinds are shared, which is `scope = "app"`. Pass
 |---|---|
 | consumer, kind with app scope | `<app>/<credential>` |
 | consumer, kind with host scope | `host-<host>/<app>.service/<credential>` |
+| `hosts.<host>.files.<name>` | as the consumer `bunker-file-<name>` with the credential `value` |
 | `shared.<name>` | `shared/<name>` |
 | `groups.<group>.secrets.<name>` | `<group>/<name>` |
 | instance that is only used as an input | `<group>/<name>.<input>`, next to the instance that uses it |
@@ -358,6 +359,50 @@ own instead:
 groups.mail.secrets.smtp-password = kinds.password { };
 hosts.web1.consumers.myapp."smtp-password@mail" = config.groups.mail.secrets.smtp-password;
 ```
+
+### Files
+
+A program that cannot read a credential gets its secret as a file:
+
+```nix
+hosts.web1.files = {
+  myapp-env = kinds.envFile { DB_PASSWORD = config.groups.myapp.secrets.db-password; };
+  smtp-password = config.groups.mail.secrets.smtp-password;
+  ca-crt = { secret = config.groups.pki.secrets.ca; output = "cert"; };
+};
+```
+
+On the host this is `services.bunker-creds.files.<name>`, which exists as
+soon as you declare it here. There you only set what the host decides,
+such as the owner or the services to restart.
+
+`files.<name>` is short for the consumer `bunker-file-<name>`, the unit
+that writes the file. A new secret becomes its credential `value`. One
+that is declared elsewhere is loaded from there, so you do not have to
+spell out its name.
+
+### Files that an installer places
+
+Some secrets are needed before the host can ask the bunker, for example
+the password hash of a user or the host key of sshd. Say where they belong:
+
+```nix
+hosts.web1 = {
+  # bunker-creds keeps this one up to date.
+  files.root-hash = {
+    secret = kinds.passwordHash { password = config.groups.admin.secrets.password; };
+    install = "/var/lib/bunker-files/root-hash";
+  };
+  # This one is only placed by the installer.
+  install."/etc/ssh/ssh_host_ed25519_key".secret = config.groups.web1-ssh.secrets.host-key;
+};
+```
+
+`secrets.installFiles.web1` then lists for each path the `group` and the
+`name` of the secret, the `mode` of the file, and with `unpack` whether it
+is a tar archive to unpack there. The key of a host with `provisionKey`
+is in the list as well. Nothing here copies the files. That is up to the
+program that installs the host.
 
 ### Kinds
 

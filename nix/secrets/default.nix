@@ -8,6 +8,9 @@
 #           instantiates no package, and `apply --dry-run` can read it.
 #   needs   the secrets that the units of each host load, as `group/name`.
 #           With the report of `apply --json` it tells what a host lacks.
+#   installFiles
+#           per host and path, the secrets that an installer has to place
+#           before the host can ask the bunker
 { lib, packagesFor }:
 let
   mkKind = import ./mk-kind.nix;
@@ -206,8 +209,16 @@ let
         hosts = lib.mapAttrs (_: h: {
           consumers = lib.mapAttrs (_: lib.attrNames) h.consumers;
           inherit (h) units;
+          # Only for the modules of the host, see `applied`.
+          paths = lib.concatMapAttrs (
+            name: file: lib.optionalAttrs (file.install != null) { ${name} = file.install; }
+          ) h.files;
         }) cfg.hosts;
         inherit groups;
+      };
+      # `apply` refuses fields that it does not know.
+      applied = result.policy // {
+        hosts = lib.mapAttrs (_: h: removeAttrs h [ "paths" ]) result.policy.hosts;
       };
       result = {
         config = cfg;
@@ -219,7 +230,7 @@ let
           else
             throw "bunker secrets: no identity declared for: ${lib.concatStringsSep ", " undeclared}";
         inherit secrets;
-        outline = result.policy // {
+        outline = applied // {
           secrets = secretsOf (e: removeAttrs e [ "script" ]);
         };
         needs = lib.mapAttrs (
@@ -229,7 +240,19 @@ let
             ++ lib.optional h.provisionKey "hostkeys/${host}"
           )
         ) cfg.hosts;
-        file = pkgs.writeText "secrets.json" (builtins.toJSON (result.policy // { inherit secrets; }));
+        installFiles = lib.mapAttrs (
+          host: h:
+          h.install
+          // lib.optionalAttrs h.provisionKey {
+            "/var/lib/bunker-creds/identity.key" = {
+              group = "hostkeys";
+              name = host;
+              mode = "0400";
+              unpack = false;
+            };
+          }
+        ) cfg.hosts;
+        file = pkgs.writeText "secrets.json" (builtins.toJSON (applied // { inherit secrets; }));
       };
     in
     result;

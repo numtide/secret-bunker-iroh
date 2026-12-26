@@ -51,6 +51,40 @@ let
       place value "host-${host}" "${app}.service/${cred}"
     else
       place value group cred;
+
+  # The first output is stored under the name of the secret, every other
+  # one as `<name>.<output>`.
+  suffix =
+    option:
+    { secret, output, ... }:
+    if output == null || output == lib.head secret.outputs then
+      ""
+    else if lib.elem output secret.outputs then
+      ".${output}"
+    else
+      throw "bunker secrets: ${option} has no output ${output}, only ${lib.concatStringsSep ", " secret.outputs}";
+  # The credential from which `bunker-file-<name>` writes a file.
+  fileCredential =
+    option: file:
+    if file.secret ? _placed then
+      "${file.secret._placed.name}${suffix option file}@${file.secret._placed.group}"
+    else if suffix option file == "" then
+      "value"
+    else
+      throw "bunker secrets: ${option} needs a secret that is declared elsewhere, for example in a group, to load its output ${file.output}";
+  # A secret, and which of its outputs is meant.
+  outputOptions = {
+    secret = mkOption {
+      type = instance;
+      description = "The secret.";
+    };
+    output = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "public-key";
+      description = "The output of the secret. Unset is the first one.";
+    };
+  };
 in
 {
   options = {
@@ -108,7 +142,7 @@ in
       description = "Hosts that run bunker-creds. Each needs an identity of the same name.";
       type = types.attrsOf (
         types.submodule (
-          { name, ... }:
+          { name, config, ... }:
           {
             options.provisionKey = mkOption {
               type = types.bool;
@@ -147,6 +181,102 @@ in
               type = types.attrsOf (types.attrsOf instance);
               apply = lib.mapAttrs (app: lib.mapAttrs (consume name app));
             };
+            options.files = mkOption {
+              default = { };
+              example = lib.literalExpression ''
+                {
+                  myapp-env = kinds.envFile { DB_PASSWORD = config.groups.myapp.secrets.db-password; };
+                  ca-crt = {
+                    secret = config.groups.pki.secrets.ca;
+                    output = "cert";
+                  };
+                }
+              '';
+              description = ''
+                Secrets that bunker-creds writes to a file of this host, by
+                the name of the file in `services.bunker-creds.files`. The
+                value is a secret, or a set with the options below. This is
+                short for the consumer `bunker-file-<name>`.
+              '';
+              type = types.attrsOf (
+                types.coercedTo instance (secret: { inherit secret; }) (
+                  types.submodule {
+                    options = outputOptions // {
+                      install = mkOption {
+                        type = types.nullOr types.str;
+                        default = null;
+                        example = "/var/lib/bunker-files/password-hash";
+                        description = ''
+                          Path of a file that has to be there before the
+                          bunker can be asked, for example when users are
+                          created at boot. An installer places it, and
+                          bunker-creds keeps it up to date there.
+                        '';
+                      };
+                    };
+                  }
+                )
+              );
+            };
+            options.install = mkOption {
+              default = { };
+              example = lib.literalExpression ''
+                { "/etc/ssh/ssh_host_ed25519_key".secret = config.shared.web1-host-key; }
+              '';
+              description = ''
+                Secrets that an installer places on the disk of this host,
+                by their path. bunker-creds does not touch them.
+              '';
+              type = types.attrsOf (
+                types.submodule {
+                  options = outputOptions // {
+                    mode = mkOption {
+                      type = types.str;
+                      default = "0400";
+                      description = "The permissions of the file.";
+                    };
+                    unpack = mkOption {
+                      type = types.bool;
+                      default = false;
+                      description = "The secret is a tar archive that is unpacked in the path.";
+                    };
+                  };
+                }
+              );
+              apply = lib.mapAttrs (
+                path: file:
+                let
+                  option = "hosts.${name}.install.\"${path}\"";
+                  placed =
+                    file.secret._placed
+                      or (throw "bunker secrets: ${option} needs a secret that is declared elsewhere, for example in a group");
+                in
+                {
+                  inherit (file) mode unpack;
+                  inherit (placed) group;
+                  name = placed.name + suffix option file;
+                }
+              );
+            };
+            config =
+              let
+                option = file: "hosts.${name}.files.${file}";
+              in
+              {
+                consumers = lib.mapAttrs' (
+                  file: value:
+                  lib.nameValuePair "bunker-file-${file}" {
+                    ${fileCredential (option file) value} = value.secret;
+                  }
+                ) config.files;
+                install = lib.mapAttrs' (
+                  file: value:
+                  lib.nameValuePair value.install {
+                    inherit (value) output;
+                    secret = config.consumers."bunker-file-${file}".${fileCredential (option file) value};
+                  }
+                ) (lib.filterAttrs (_: value: value.install != null) config.files);
+              };
           }
         )
       );
