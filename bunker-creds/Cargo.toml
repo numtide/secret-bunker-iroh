@@ -10,7 +10,7 @@ description = "Serve a secret-bunker replica mirror to systemd units via LoadCre
 secret-bunker-iroh = { path = ".." }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
-iroh = "1"
+iroh = { version = "1.6", default-features = false, features = ["fast-apple-datapath", "metrics", "portmapper", "tls-aws-lc-rs"] }
 rustix = { version = "1", features = ["system"] }
 sd-notify = { version = "0.5", features = ["fdstore"] }
 serde = { version = "1", features = ["derive"] }

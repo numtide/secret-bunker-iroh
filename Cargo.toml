@@ -19,11 +19,12 @@ chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive"] }
 data-encoding = "2"
 ed25519-dalek = "3"
-iroh = "1"
+iroh = { version = "1.6", default-features = false, features = ["fast-apple-datapath", "metrics", "portmapper", "tls-aws-lc-rs"] }
 iroh-mdns-address-lookup = "0.4"
 ciborium = "0.2"
 rand = "0.8"
 rpassword = "7"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 rusqlite = { version = "0.42", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
@@ -35,3 +36,6 @@ tokio-stream = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 zeroize = "1"
+
+[dev-dependencies]
+noq = { version = "1", default-features = false, features = ["rustls"] }

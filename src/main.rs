@@ -19,7 +19,7 @@ use secret_bunker_iroh::store::{
     AuditVerification, PERM_ADMIN, PERM_READ, PERM_WRITE, RECIPIENT_BACKUP, RECIPIENT_OPERATIONAL,
     Store,
 };
-use secret_bunker_iroh::{agebridge, crypto, keys};
+use secret_bunker_iroh::{agebridge, crypto, keys, transport};
 use zeroize::Zeroize;
 
 #[derive(Parser)]
@@ -389,9 +389,9 @@ async fn bind_serve_endpoint(
     port: Option<u16>,
 ) -> Result<Endpoint> {
     let mut builder = if no_relay {
-        Endpoint::builder(presets::N0DisableRelay)
+        transport::endpoint_builder(presets::N0DisableRelay)
     } else {
-        Endpoint::builder(presets::N0)
+        transport::endpoint_builder(presets::N0)
     }
     .secret_key(secret);
     if !no_mdns {

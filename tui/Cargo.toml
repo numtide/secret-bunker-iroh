@@ -10,6 +10,6 @@ description = "Terminal UI for a secret bunker"
 secret-bunker-iroh = { path = ".." }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-iroh = "1"
+iroh = { version = "1.6", default-features = false, features = ["fast-apple-datapath", "metrics", "portmapper", "tls-aws-lc-rs"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

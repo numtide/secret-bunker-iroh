@@ -512,7 +512,7 @@ impl ReplicaBuilder {
                 (ep, false)
             }
             None => {
-                let with_mdns = Endpoint::builder(presets::N0)
+                let with_mdns = crate::transport::endpoint_builder(presets::N0)
                     .secret_key(secret.clone())
                     .address_lookup(MdnsAddressLookup::builder().advertise(false))
                     .bind()
@@ -524,7 +524,7 @@ impl ReplicaBuilder {
                     Ok(ep) => ep,
                     Err(err) => {
                         tracing::warn!(%err, "binding without mDNS lookup");
-                        Endpoint::builder(presets::N0)
+                        crate::transport::endpoint_builder(presets::N0)
                             .secret_key(secret)
                             .bind()
                             .await

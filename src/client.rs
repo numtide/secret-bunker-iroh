@@ -14,7 +14,8 @@ use crate::proto::{self, Request, Response};
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(100);
 
 pub struct Client {
-    endpoint: Endpoint,
+    // Dropping the endpoint would take the connection with it.
+    _endpoint: Endpoint,
     conn: iroh::endpoint::Connection,
 }
 
@@ -23,7 +24,7 @@ impl Client {
     /// EndpointId works across NATs) plus mDNS lookup (resolve-only) for
     /// bunkers on the local network with no internet at all.
     pub async fn connect(secret: SecretKey, addr: impl Into<EndpointAddr>) -> Result<Self> {
-        let endpoint = Endpoint::builder(presets::N0)
+        let endpoint = crate::transport::endpoint_builder(presets::N0)
             .secret_key(secret)
             .address_lookup(MdnsAddressLookup::builder().advertise(false))
             .bind()
@@ -38,7 +39,10 @@ impl Client {
             .connect(addr, proto::ALPN)
             .await
             .context("connecting to bunker")?;
-        Ok(Client { endpoint, conn })
+        Ok(Client {
+            _endpoint: endpoint,
+            conn,
+        })
     }
 
     /// One request per bidirectional stream. The encode/decode buffers may
@@ -79,11 +83,74 @@ impl Client {
         Ok(responses)
     }
 
+    /// Tells the bunker that the client is done. The endpoint is dropped
+    /// without a graceful close, which suits a command that then exits.
     pub async fn close(self) {
+        let sent = self.conn.stats().udp_tx.datagrams;
         self.conn.close(0u32.into(), b"done");
         // All replies are in, so the close only lets the bunker free the
-        // connection early. Waiting for its acknowledgement can take
-        // seconds, which a command that runs once should not spend.
-        let _ = timeout(CLOSE_TIMEOUT, self.endpoint.close()).await;
+        // connection early, and it is enough that the close frame has left.
+        // `Endpoint::close` would also wait until the bunker and every
+        // relay that the endpoint probes have answered, which a command
+        // that runs once should not spend.
+        let left = async {
+            while self.conn.stats().udp_tx.datagrams == sent {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let _ = timeout(CLOSE_TIMEOUT, left).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::UdpSocket;
+    use std::time::Instant;
+
+    use iroh::TransportAddr;
+    use iroh::endpoint::{ConnectionError, presets};
+
+    use super::*;
+
+    /// A client also talks to relays, which answer late or not at all.
+    #[tokio::test]
+    async fn close_tells_the_bunker_without_waiting_for_other_peers() {
+        let server = Endpoint::builder(presets::Minimal)
+            .alpns(vec![proto::ALPN.to_vec()])
+            .bind()
+            .await
+            .unwrap();
+        let closed = tokio::spawn({
+            let server = server.clone();
+            async move {
+                let conn = server.accept().await.unwrap().await.unwrap();
+                conn.closed().await
+            }
+        });
+
+        let endpoint = Endpoint::bind(presets::Minimal).await.unwrap();
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let silent_addr = EndpointAddr::from_parts(
+            SecretKey::generate().public(),
+            [TransportAddr::Ip(silent.local_addr().unwrap())],
+        );
+        tokio::spawn({
+            let endpoint = endpoint.clone();
+            async move { endpoint.connect(silent_addr, proto::ALPN).await }
+        });
+        let client = Client::with_endpoint(endpoint, server.addr())
+            .await
+            .unwrap();
+
+        let start = Instant::now();
+        client.close().await;
+        let took = start.elapsed();
+
+        let reason = timeout(Duration::from_secs(5), closed).await.unwrap();
+        assert!(
+            matches!(reason.unwrap(), ConnectionError::ApplicationClosed(_)),
+            "the bunker did not hear of the close"
+        );
+        assert!(took < Duration::from_millis(50), "close took {took:?}");
     }
 }
