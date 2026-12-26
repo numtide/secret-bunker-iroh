@@ -30,10 +30,7 @@
     };
 
   hosts.web1.consumers = {
-    myapp.db-password = kinds.password {
-      length = 24;
-      rotate = "90d";
-    };
+    myapp.db-password = config.groups.myapp.secrets.db-password;
     myapp.session-key = kinds.random {
       bytes = 64;
       format = "base64";
@@ -48,23 +45,20 @@
       ];
     };
     nginx.htpasswd = kinds.htpasswd { user = "admin"; };
-    backup.ssh = kinds.sshKey { };
+    backup.ssh = config.groups.backup.secrets.ssh;
     # Every host has its own key and the others can read its public half.
-    backup.age = kinds.ageKey {
-      scope = "host";
-      publish.public-key = "backup-keys";
-    };
+    backup.age = kinds.ageKey { publish.public-key = "backup-keys"; };
     postfix.smtp-pass = kinds.prompt { description = "SMTP relay password"; };
-    vpn.key = kinds.wireguardKey { scope = "host"; };
+    vpn.key = kinds.wireguardKey { };
     sso.issuer-key = kinds.rsaKey { bits = 2048; };
     login.hash = kinds.passwordHash { password = config.groups.admin.secrets.password; };
-    myapp.env = kinds.envFile { DB_PASSWORD = config.hosts.web1.consumers.myapp.db-password; };
+    myapp.env = kinds.envFile { DB_PASSWORD = config.groups.myapp.secrets.db-password; };
     legacy.token = kinds.external { };
     # A second unit reads the same password.
     # A secret in a group that is not named after a unit.
     sidecar."token@tokens" = config.groups.tokens.secrets.token;
-    sidecar."ssh.public-key@backup" = config.hosts.web1.consumers.backup.ssh;
-    sidecar."db-password@myapp" = config.hosts.web1.consumers.myapp.db-password;
+    sidecar."ssh.public-key@backup" = config.groups.backup.secrets.ssh;
+    sidecar."db-password@myapp" = config.groups.myapp.secrets.db-password;
     # A secret that is stored by hand can be an input.
     legacy.env = mkKind {
       inputs.token = config.hosts.web1.consumers.legacy.token;
@@ -74,12 +68,9 @@
     };
   };
   hosts.web2.consumers = {
-    myapp.db-password = kinds.password {
-      length = 24;
-      rotate = "90d";
-    };
-    "worker@a".token = kinds.random { };
-    "worker@b".token = kinds.random { };
+    myapp.db-password = config.groups.myapp.secrets.db-password;
+    "worker@a".token = config.groups.worker.secrets.token;
+    "worker@b".token = config.groups.worker.secrets.token;
   };
 
   shared.internal-ca = kinds.tlsCa {
@@ -87,6 +78,13 @@
     rotate = "5y";
   };
 
+  # A unit loads the secrets of the group with its name without the `@`.
+  groups.myapp.secrets.db-password = kinds.password {
+    length = 24;
+    rotate = "90d";
+  };
+  groups.backup.secrets.ssh = kinds.sshKey { };
+  groups.worker.secrets.token = kinds.random { };
   groups.tokens.secrets.token = kinds.random { };
   groups.admin.secrets.password = kinds.passphrase { };
   groups.myapp.grants = {

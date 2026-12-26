@@ -19,10 +19,16 @@ let
   conflict = bunker.lib.evalSecrets {
     modules = [
       ./secrets-example.nix
+      ({ kinds, ... }: { groups.shared.secrets.internal-ca = kinds.password { }; })
+    ];
+  };
+  borrowed = bunker.lib.evalSecrets {
+    modules = [
+      ./secrets-example.nix
       (
-        { kinds, lib, ... }:
+        { config, ... }:
         {
-          hosts.web2.consumers.myapp.db-password = lib.mkForce (kinds.password { length = 16; });
+          hosts.web2.consumers.vpn.key = config.hosts.web1.consumers.vpn.key;
         }
       )
     ];
@@ -75,8 +81,7 @@ let
     {
       hosts.web1 = {
         provisionKey = true;
-        files.own = kinds.password { scope = "host"; };
-        files.common = kinds.password { };
+        files.own = kinds.password { };
         files.token = config.groups.tokens.secrets.token;
         files.cert = {
           secret = config.shared.internal-ca;
@@ -84,7 +89,6 @@ let
         };
         files.login = {
           secret = kinds.passwordHash {
-            scope = "host";
             password = config.groups.admin.secrets.password;
           };
           install = "/var/lib/login";
@@ -108,12 +112,10 @@ let
       hosts.web1 = {
         provisionKey = true;
         consumers = {
-          bunker-file-own.value = kinds.password { scope = "host"; };
-          bunker-file-common.value = kinds.password { };
+          bunker-file-own.value = kinds.password { };
           bunker-file-token."token@tokens" = config.groups.tokens.secrets.token;
           bunker-file-cert."internal-ca.cert@shared" = config.shared.internal-ca;
           bunker-file-login.value = kinds.passwordHash {
-            scope = "host";
             password = config.groups.admin.secrets.password;
           };
         };
@@ -204,16 +206,16 @@ assert check "publish" (
   }
 );
 assert check "every output of an input is passed on" (
-  entries."nginx/tls".inputs == {
+  entries."host-web1/nginx.service/tls".inputs == {
     ca = "shared/internal-ca";
     "ca.cert" = "shared/internal-ca.cert";
   }
 );
 assert check "rotate" (entries."myapp/db-password".rotate == "90d");
 assert check "an external secret is only named" (
-  entries."legacy/token" == {
-    group = "legacy";
-    name = "token";
+  entries."host-web1/legacy.service/token" == {
+    group = "host-web1";
+    name = "legacy.service/token";
   }
 );
 assert check "a second unit loads an instance from where it is stored" (
@@ -231,7 +233,7 @@ assert check "a second unit has to name the group" (
   fails unnamed.policy.hosts.web1.consumers.sidecar
 );
 assert check "an external secret can be an input" (
-  entries."legacy/env".inputs == { token = "legacy/token"; }
+  entries."host-web1/legacy.service/env".inputs == { token = "host-web1/legacy.service/token"; }
 );
 assert check "the needs of a host are the secrets its units load, each once" (
   lib.all (path: entries ? ${path}) secrets.needs.web1
@@ -328,9 +330,6 @@ assert check "a host takes the credentials and paths of its files from the polic
       credentials = [ "value" ];
       path = "/run/bunker-files/own";
     };
-    common = of.own // {
-      path = "/run/bunker-files/common";
-    };
     token = {
       credentials = [ "token@tokens" ];
       path = "/run/bunker-files/token";
@@ -363,12 +362,21 @@ assert check "a Mac takes them from the policy as well" (
 assert check "a Mac that the policy does not know is told so" (
   (darwin "web1").warnings == [ ] && lib.length (darwin "other").warnings == 1
 );
+assert check "a host has its own value unless the secret is in a group" (
+  entries ? "host-web1/myapp.service/session-key"
+  && !entries ? "myapp/session-key"
+  && lib.elem "myapp/db-password" secrets.needs.web1
+  && lib.elem "myapp/db-password" secrets.needs.web2
+);
+assert check "the secret of a unit cannot be loaded elsewhere" (
+  fails borrowed.policy.hosts.web2.consumers
+);
 assert check "conflicting declarations are rejected" (fails (map (i: i.name) conflict.secrets));
 assert check "undeclared identities are rejected" (fails undeclared.policy);
 pkgs.runCommand "bunker-secrets-test" { nativeBuildInputs = [ pkgs.openssl ]; } ''
   bunker=$PWD/bunker
-  mkdir -p bunker/legacy
-  echo by-hand > bunker/legacy/token
+  mkdir -p bunker/host-web1/legacy.service
+  echo by-hand > bunker/host-web1/legacy.service/token
   ${lib.concatMapStrings (i: ''
     echo "generating ${i.group}/${i.name}"
     work=$(mktemp -d)
@@ -390,16 +398,16 @@ pkgs.runCommand "bunker-secrets-test" { nativeBuildInputs = [ pkgs.openssl ]; } 
   '') ordered}
 
   test "$(wc -c < bunker/myapp/db-password)" -eq 24
-  test "$(cat bunker/postfix/smtp-pass)" = typed-in
+  test "$(cat bunker/host-web1/postfix.service/smtp-pass)" = typed-in
   test "$(tr -cd - < bunker/admin/password | wc -c)" -eq 5
-  grep -q '^\$y\$' bunker/login/hash
-  grep -q '^DB_PASSWORD=.\{24\}$' bunker/myapp/env
+  grep -q '^\$y\$' bunker/host-web1/login.service/hash
+  grep -q '^DB_PASSWORD=.\{24\}$' bunker/host-web1/myapp.service/env
   test "$(wc -c < bunker/host-web1/vpn.service/key.public-key)" -eq 45
-  grep -q 'PRIVATE KEY' bunker/sso/issuer-key
-  grep -q '^admin:' bunker/nginx/htpasswd
-  test "$(cat bunker/legacy/env)" = TOKEN=by-hand
+  grep -q 'PRIVATE KEY' bunker/host-web1/sso.service/issuer-key
+  grep -q '^admin:' bunker/host-web1/nginx.service/htpasswd
+  test "$(cat bunker/host-web1/legacy.service/env)" = TOKEN=by-hand
 
-  openssl verify -CAfile bunker/shared/internal-ca.cert bunker/nginx/tls.cert
-  openssl x509 -in bunker/nginx/tls.cert -noout -ext subjectAltName | grep -q www.internal
+  openssl verify -CAfile bunker/shared/internal-ca.cert bunker/host-web1/nginx.service/tls.cert
+  openssl x509 -in bunker/host-web1/nginx.service/tls.cert -noout -ext subjectAltName | grep -q www.internal
   touch $out
 ''
